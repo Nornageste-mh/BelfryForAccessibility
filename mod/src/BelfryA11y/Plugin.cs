@@ -35,7 +35,7 @@ namespace BelfryA11y
     ///   标题旋转菜单让位给导航       ClockwiseMenuController.HandleKeyboardGamepadInput
     ///   菜单 / 存档 / 设置键盘导航   无挂载点，UiNav 每帧扫描 Selectable
     /// </summary>
-    [BepInPlugin(Guid, "The Belfry A11y Reader", "0.1.0.1")]
+    [BepInPlugin(Guid, "The Belfry A11y Reader", "0.1.0.2")]
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "belfry.a11y.reader";
@@ -51,6 +51,9 @@ namespace BelfryA11y
         internal static ConfigEntry<float> CfgRealTimeSeconds;
         internal static ConfigEntry<string> CfgSilenceKey;
         internal static ConfigEntry<string> CfgRepeatKey;
+
+        /// <summary>运行中切换语音后端的按键（支持 Alt+Shift+F9 这类写法）。</summary>
+        internal static ConfigEntry<string> CfgBackendKey;
         internal static ConfigEntry<string> CfgSpeechBackend;
         internal static ConfigEntry<bool> CfgReadPhone;
         internal static ConfigEntry<bool> CfgReadPhoneSticker;
@@ -115,6 +118,12 @@ namespace BelfryA11y
                 "填一个数字（0-9）时主键盘和小键盘都认；也可以填 KeyCode 名称，例如 Z、F1。\n" +
                 "留空则关闭。选项用 1-9，所以 0 不会冲突。");
 
+            CfgBackendKey = Config.Bind("朗读", "切换语音后端按键", "Alt+Shift+F9",
+                "运行中切换语音后端的按键。可写修饰键组合，例如 F9、Alt+Shift+F9、Ctrl+Alt+F9。\n" +
+                "按一下切到下一个「当前可用」的后端（自动 → Tolk → NVDA → 争渡 → SAPI → 自动），\n" +
+                "当前不可用的会被跳过并在播报里说明；选择会写进本配置文件，下次启动仍生效。\n" +
+                "留空则关闭这个功能键。");
+
             CfgRepeatKey = Config.Bind("朗读", "重读按键", "Backspace",
                 "重新朗读当前这一句的按键。填 KeyCode 名称，例如 Backspace、Tab、F1、Home。\n" +
                 "留空则关闭这个功能。\n" +
@@ -123,8 +132,8 @@ namespace BelfryA11y
                 "F1-F10 各功能、Ctrl 跳过 —— 不要填这些。");
 
             CfgSpeechBackend = Config.Bind("朗读", "语音后端", "自动",
-                "用哪个后端朗读。默认「自动」按 Tolk → NVDA → SAPI 的顺序挑第一个可用的。\n" +
-                "可以填：自动 / Tolk / NVDA / SAPI。\n" +
+                "用哪个后端朗读。默认「自动」按 Tolk → NVDA → 争渡 → SAPI 的顺序挑第一个可用的。\n" +
+                "可以填：自动 / Tolk / NVDA / 争渡 / SAPI。\n" +
                 "钉死某一个主要用来排查问题（例如填 SAPI 就能确认系统语音这条路通不通）；\n" +
                 "钉死的后端不可用时**不会**回退到别的后端，而是彻底不出声。");
 
@@ -231,6 +240,7 @@ namespace BelfryA11y
                 Choices.Update();
 
                 HandleRepeatKey();
+                HandleBackendKey();
                 WatchFastForward();
                 HandleStartupHint();
             }
@@ -262,6 +272,17 @@ namespace BelfryA11y
             if (_repeatKey == KeyCode.None) return;
 
             if (KeyEdge.Pressed(_repeatKey)) Reader.Repeat();
+        }
+
+        /// <summary>
+        /// 运行中切换语音后端。默认 Alt+Shift+F9 —— **本作 F9 是游戏自己的「重放语音」**
+        /// （见安装说明.md 的按键表），所以默认避开它；配置项支持 F9 / Alt+Shift+F9 这类写法。
+        /// </summary>
+        private void HandleBackendKey()
+        {
+            string spec = CfgBackendKey != null ? CfgBackendKey.Value : "";
+            if (!Hotkey.Down(spec)) return;
+            Speech.Speak(Speech.CycleAvailable(), true);
         }
 
         /// <summary>
