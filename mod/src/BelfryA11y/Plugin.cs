@@ -35,7 +35,7 @@ namespace BelfryA11y
     ///   标题旋转菜单让位给导航       ClockwiseMenuController.HandleKeyboardGamepadInput
     ///   菜单 / 存档 / 设置键盘导航   无挂载点，UiNav 每帧扫描 Selectable
     /// </summary>
-    [BepInPlugin(Guid, "The Belfry A11y Reader", "0.1.0.2")]
+    [BepInPlugin(Guid, "The Belfry A11y Reader", "0.1.0.3")]
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "belfry.a11y.reader";
