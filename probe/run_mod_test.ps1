@@ -1,4 +1,4 @@
-﻿param(
+param(
   [int]$StartWait = 40,
   [int]$AdvanceCount = 45,
   [switch]$KeepRunning
@@ -62,20 +62,20 @@ Start-Sleep -Seconds $StartWait
 [WinS]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
 Start-Sleep -Seconds 2
 
-Write-Output "--- 1) Tab 进入导航模式 ---"
-Key TAB 1 1200
+Write-Output "--- 1) 标题按 ↓ 转动（游戏原生；补丁应念当前正中项）---"
+Key DOWN 1 1500
 LogTail 3 | ForEach-Object { Write-Output ("    " + $_) }
 
-Write-Output "--- 2) 下移 2 项，确认顺序 ---"
-Key DOWN 2 1500
+Write-Output "--- 2) 再按 ↓，确认焦点跟着游戏走 ---"
+Key DOWN 1 1500
 LogTail 3 | ForEach-Object { Write-Output ("    " + $_) }
 
-Write-Output "--- 3) Home 回到第 1 项 ---"
-Key HOME 1 1500
-LogTail 2 | ForEach-Object { Write-Output ("    " + $_) }
+Write-Output "--- 3) 按 ↑ 转回 ---"
+Key UP 1 1500
+LogTail 3 | ForEach-Object { Write-Output ("    " + $_) }
 
-Write-Output "--- 4) 空格激活第 1 项（开始游戏）---"
-Key SPACE 1 4000
+Write-Output "--- 4) 回车执行游戏当前正中项 ---"
+Key RETURN 1 4000
 Start-Sleep -Seconds 25
 
 Write-Output "--- 5) 空格 x$AdvanceCount 推进剧情 ---"

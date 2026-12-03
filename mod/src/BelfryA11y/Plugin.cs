@@ -1,6 +1,4 @@
 using System;
-using System.Collections;
-using System.Collections.Generic;
 using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
@@ -8,7 +6,6 @@ using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.EventSystems;
-using UnityEngine.UI;
 
 namespace BelfryA11y
 {
@@ -18,7 +15,23 @@ namespace BelfryA11y
     /// 挂载方式与《透明的她与真实的我》一致：BepInEx 5 运行时注入，
     /// **不修改任何游戏文件**，安装就是往游戏根目录拷文件，卸载就是删掉。
     ///
-    /// 补丁点一览（方法名全部来自 Assembly-CSharp.dll 的反编译实查）：
+    /// === 第 0 条纪律：像游戏本身就有无障碍，不像外挂 ===
+    ///
+    /// 本作判定为 **A 路线：复用游戏自己的完全键盘 / 控制器操作**。
+    /// 证据与逐界面清点见 `docs/交互形态判定.md`。
+    ///
+    /// 因此本补丁：
+    ///   · 不设「导航模式」，没有 Tab 开关；
+    ///   · 不扫屏建控件列表，不维护第二份焦点；
+    ///   · 不接管方向键 / 回车 / 空格 / Esc；
+    ///   · 不拦游戏自己的 submit / 推进剧情；
+    ///   · 只把游戏自己的焦点变化、剧情文本、选项念出来。
+    ///
+    /// 界面键盘操作本来就在游戏里：`EventSystem` + `StandaloneInputModule`，
+    /// 面板由 `UIAutoFocusOnEnable` 自动聚焦，`GlobalFocusFixer` 维护焦点，
+    /// `SaveSlotUI` 用自己的 `ISubmitHandler` 完成存读档。
+    ///
+    /// === 补丁点一览（方法名全部来自 Assembly-CSharp.dll 的反编译实查 / 探针）===
     ///
     ///   功能                        挂载点
     ///   ------------------------    ------------------------------------------
@@ -30,15 +43,16 @@ namespace BelfryA11y
     ///   朗读手机消息                PhoneDialogueManager.AddMessage
     ///   手机选项                    PhoneDialogueManager.HandleChoiceMessages
     ///   手机表情贴纸                PhoneDialogueManager.HandleExpressionMessage
-    ///   拦住游戏自己的「推进剧情」   GameFlowManager.HandleAdvanceInput
-    ///   拦住面板里的「回车=点选中项」MainUIController.ExecuteClickOnSelectedElement
-    ///   标题旋转菜单让位给导航       ClockwiseMenuController.HandleKeyboardGamepadInput
-    ///   菜单 / 存档 / 设置键盘导航   无挂载点，UiNav 每帧扫描 Selectable
+    ///   界面焦点朗读                EventSystem.SetSelectedGameObject
+    ///   存读档槽刷新                SaveSlotUI.Refresh
+    ///   标题旋转菜单朗读            ClockwiseMenuController.RotateMenuBySteps 等
+    ///   真实语音开播（补配音判定）  DialogueCommandExecutor.PlayVoiceDirectly / AudioPlaybackManager.PlayVoice
     /// </summary>
-    [BepInPlugin(Guid, "The Belfry A11y Reader", "0.1.0.3")]
+    [BepInPlugin(Guid, "The Belfry A11y Reader", "0.1.0.4")]
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "belfry.a11y.reader";
+        public const string Version = "0.1.0.4";
 
         internal static ManualLogSource Log;
 
@@ -58,13 +72,8 @@ namespace BelfryA11y
         internal static ConfigEntry<bool> CfgReadPhone;
         internal static ConfigEntry<bool> CfgReadPhoneSticker;
 
-        // ---- 界面导航 ----
-        internal static ConfigEntry<bool> CfgMenuNav;
-        internal static ConfigEntry<bool> CfgSortByPosition;
-        internal static ConfigEntry<bool> CfgVisibleOnly;
-        internal static ConfigEntry<bool> CfgQuitConfirm;
-        internal static ConfigEntry<string> CfgQuitNames;
-        internal static ConfigEntry<string> CfgExcludeNames;
+        // ---- 界面（A 路线：只朗读游戏自己的焦点）----
+        internal static ConfigEntry<bool> CfgReadMenus;
 
         // ---- 其它 ----
         internal static ConfigEntry<bool> CfgStartupHint;
@@ -79,6 +88,9 @@ namespace BelfryA11y
         private ScriptEngine _engine;
         private bool _wasFastForward;
 
+        // 场景切换：重读缓冲区与焦点去重都随场景失效
+        private int _lastSceneHandle = int.MinValue;
+
         private void Awake()
         {
             Log = Logger;
@@ -86,32 +98,34 @@ namespace BelfryA11y
             // ============ 朗读 ============
             CfgReadUnvoiced = Config.Bind("朗读", "朗读无配音剧情", true,
                 "朗读没有配音的剧情文本（旁白、主角内心、无配音配角）。\n" +
-                "有配音的台词不朗读，只放语音——避免读屏和语音叠在一起。\n" +
-                "全作 3812 行里 1491 行有配音（39.1%），其余 2321 行靠这个开关才听得到。");
+                "有配音的台词不朗读（包括角色名），只放语音——避免读屏和语音叠在一起。\n" +
+                "全作 3812 行里 1491 行有配音（39.1%），其余 2321 行靠这个开关才听得到。\n" +
+                "无论开关如何，剧情文本都会进入重读缓冲区，退格键随时可以重听。");
 
             CfgSpeakWhenUnknown = Config.Bind("朗读", "无法判定时也朗读", true,
-                "当抓不到当前行的剧本数据时（例如刚读档跳进剧情），选择朗读而不是跳过。\n" +
-                "关掉可以避免把上一句的残留念错，但代价是极少数行会听不到。");
+                "当既抓不到当前行的剧本数据、也没有检测到真实语音时，选择朗读而不是跳过。\n" +
+                "检测到语音开播时，即使抓不到剧本数据也不会朗读，避免叠音。");
 
             CfgSpeakName = Config.Bind("朗读", "朗读时带上说话人", true,
-                "在台词前加上说话人名字，例如「许堇：冬，快要到站了，醒醒」。\n" +
-                "旁白没有名字，不会加前缀。");
+                "在无配音台词前加上说话人名字，例如「许堇：冬，快要到站了，醒醒」。\n" +
+                "旁白没有名字，不会加前缀。\n" +
+                "有配音的台词永远不加前缀、不朗读——整行让位给游戏语音。");
 
             CfgReadChoices = Config.Bind("朗读", "朗读选项", true,
                 "出现选项时，把全部选项一次念完并编号。\n" +
-                "本作剧情选项只有 3 处（表4 两处、表5 一处），另有手机里的选项。");
+                "本作剧情选项只有 3 处（表4 两处、表5 一处），另有手机里的选项。\n" +
+                "关掉只是不自动念；选项仍会进入重读缓冲区，按退格可以重听。");
 
             CfgChoiceHotkeys = Config.Bind("朗读", "数字键选择选项", true,
                 "用数字键 1-9 选择对应编号的选项（剧情选项与手机选项通用）。\n" +
-                "选项按钮是散在画面上的图标，读屏无法用键盘定位，所以需要这个。");
+                "选项按钮是散在画面上的图标，读屏无法用键盘定位，所以需要这个。\n" +
+                "这是朗读侧的补全，不改变游戏自己的界面操作路径。");
 
             CfgRealTimeSeconds = Config.Bind("朗读", "限时选择时长", 20f,
                 "限时选择的倒计时秒数，游戏原版硬编码 8 秒。\n" +
                 "读屏念完选项需要更多时间，所以默认放宽到 20 秒；填 8 即恢复原版节奏。\n" +
                 "**倒计时只能拉长，不能取消**：到点会走这一批最后一条的 ToNumber，\n" +
-                "也就是「什么都不做」的沉默分支，取消掉等于删掉一个剧情分支。\n" +
-                "注意：本作的剧本表里目前没有 TypeName == \"实时\" 的行，\n" +
-                "这项是为游戏更新后留的保险，眼下不会生效。");
+                "也就是「什么都不做」的沉默分支，取消掉等于删掉一个剧情分支。");
 
             CfgSilenceKey = Config.Bind("朗读", "沉默按键", "0",
                 "在限时选择里立刻选择「沉默」（什么都不做），不必等倒计时走完。\n" +
@@ -121,12 +135,13 @@ namespace BelfryA11y
             CfgBackendKey = Config.Bind("朗读", "切换语音后端按键", "Alt+Shift+F9",
                 "运行中切换语音后端的按键。可写修饰键组合，例如 F9、Alt+Shift+F9、Ctrl+Alt+F9。\n" +
                 "按一下切到下一个「当前可用」的后端（自动 → Tolk → NVDA → 争渡 → SAPI → 自动），\n" +
-                "当前不可用的会被跳过并在播报里说明；选择会写进本配置文件，下次启动仍生效。\n" +
+                "当前不可用的会被跳过并在播报里说明；选择会写进配置文件，下次启动仍生效。\n" +
                 "留空则关闭这个功能键。");
 
             CfgRepeatKey = Config.Bind("朗读", "重读按键", "Backspace",
                 "重新朗读当前这一句的按键。填 KeyCode 名称，例如 Backspace、Tab、F1、Home。\n" +
                 "留空则关闭这个功能。\n" +
+                "只重读剧情文本与选项；菜单焦点、状态提示不会进入重读缓冲区。\n" +
                 "警告：游戏原生占用了 A 自动、F 快进、S 快速存档、D 快退、Q 下一选项、\n" +
                 "W 流程图、P 返回、N 下一场景、B 返回选项、V 收藏语音、R 历史、L 读档、\n" +
                 "F1-F10 各功能、Ctrl 跳过 —— 不要填这些。");
@@ -141,51 +156,14 @@ namespace BelfryA11y
                 "朗读游戏里的手机聊天消息。游戏里共 3 段电话/聊天剧情。");
 
             CfgReadPhoneSticker = Config.Bind("朗读", "朗读手机表情", true,
-                "手机聊天里的表情图片提示为「表情图片」。");
+                "手机聊天里的表情图片提示为「表情图片」。表情提示不是剧情文本，不进入重读缓冲区。");
 
-            // ============ 界面导航 ============
-            CfgMenuNav = Config.Bind("界面导航", "菜单键盘导航", true,
-                "让标题菜单 / 存读档 / 设置 / 画廊可以用键盘操作并被朗读。\n" +
-                "游戏原本这些界面几乎只能鼠标点。\n" +
-                "  Tab          进入 / 退出导航模式\n" +
-                "  上 / 下      上一项 / 下一项\n" +
-                "  左 / 右      调整滑条\n" +
-                "  回车 / 空格  激活（按钮点击、开关切换、输入框聚焦）\n" +
-                "  Home / End   第一项 / 最后一项\n" +
-                "  PageUp/PageDown  切换面板组\n" +
-                "回车 / 空格的归属：只有「导航模式下且有选中项」时才是激活控件；\n" +
-                "其余情况一律归还给游戏，也就是照常推进剧情。");
-
-            CfgSortByPosition = Config.Bind("界面导航", "按屏幕位置排序控件", true,
-                "导航时按控件在屏幕上的位置排序（先上后下、同一行先左后右），\n" +
-                "让「第几项」和画面对得上。\n" +
-                "关掉则改回按渲染层级（兄弟节点序号）排序。");
-
-            CfgVisibleOnly = Config.Bind("界面导航", "只导航看得见的控件", true,
-                "只把画面上真正能看到、能点到的控件纳入导航。\n" +
-                "游戏里不少控件是 active 的却停在画面外或被面板挡住\n" +
-                "（标题场景里整套画廊/设置面板都是这样）。\n" +
-                "只有在发现正常按钮被误排除时才需要关掉。");
-
-            CfgQuitConfirm = Config.Bind("界面导航", "退出前二次确认", true,
-                "标题画面的旋转菜单里，「退出游戏」和「开始游戏」是同一圈上的图标，\n" +
-                "靠位置区分——而这种视觉信息读屏拿不到，按错一次整个游戏直接关掉。\n" +
-                "开启后，在导航模式下激活下面列出的控件会先朗读一次确认，\n" +
-                "再按一次回车或空格才真的退出；按方向键即取消。");
-
-            CfgQuitNames = Config.Bind("界面导航", "退出确认对象名", "Exit",
-                "哪些控件需要上面那道二次确认，按 Unity 里的对象名精确匹配。\n" +
-                "默认 Exit —— 这个名字是从游戏资源里实查的：标题场景的旋转菜单是\n" +
-                "Gallery / Load / Start / Options / Exit 五个按钮（见 probe 的场景树转储）。\n" +
-                "剧情中的「返回标题」游戏自己会弹确认框，不在这个列表里。\n" +
-                "多个名字用逗号分隔；留空则关闭。");
-
-            CfgExcludeNames = Config.Bind("界面导航", "排除的对象名", "Attention",
-                "这些对象**及其整棵子树**里的控件不纳入导航。\n" +
-                "默认 Attention —— 标题画面旋转菜单旁边那条社交链接条\n" +
-                "（Steam / 小黑盒 / Bilibili），实测会往菜单里塞 5 项噪音，\n" +
-                "其中还有一个嵌套的同名按钮。\n" +
-                "对象名从 probe 的运行时场景树转储里实查。多个名字用逗号分隔；留空则关闭。");
+            // ============ 界面（A 路线）============
+            CfgReadMenus = Config.Bind("界面", "朗读界面焦点", true,
+                "朗读游戏自己的界面焦点变化：标题菜单、存读档、设置、画廊、确认框。\n" +
+                "本作本来就有完整的键盘 / 控制器操作，补丁不接管按键，也不新增导航模式；\n" +
+                "玩家用游戏自己的方向键、回车、Esc 操作，补丁只负责念出当前焦点。\n" +
+                "关掉后界面将没有任何朗读（剧情朗读不受影响）。");
 
             // ============ 其它 ============
             CfgStartupHint = Config.Bind("其它", "启动时播报", true,
@@ -196,14 +174,13 @@ namespace BelfryA11y
                 "快进（按住 Ctrl，或者按 F）停下来的时候，把停在的那一句补念出来。\n" +
                 "快进期间补丁不朗读（否则会刷屏），所以停下来那一刻屏幕上是什么\n" +
                 "读屏用户完全不知道 —— 这一项就是补这个缺口。\n" +
-                "停在选项上时不会重复念：选项出现的那一刻已经完整播报过一遍了。");
+                "有配音的行不补念（整行让位给游戏语音，文字仍在重读缓冲区）；\n" +
+                "停在选项上时也不会重复念。");
 
-            CfgDiagLog = Config.Bind("其它", "界面诊断日志", false,
-                "把进入导航模式时扫描到的控件全部写进 LogOutput.log，包括：\n" +
-                "  · 每一组、每一项的朗读文本、屏幕行号与层级路径\n" +
-                "  · 同一场景里「存在但没被纳入导航」的控件，以及被排除的原因\n" +
-                "用于排查「某个控件定位不到」「只念类型不念文字」。\n" +
-                "排查完请关掉，否则日志会变得很大。");
+            CfgDiagLog = Config.Bind("其它", "诊断日志", false,
+                "把界面焦点路径、存档槽标签、配音判定等排查信息写进 LogOutput.log。\n" +
+                "排查完请关掉，否则日志会变得很大。\n" +
+                "注意：日志可能含台词原文，**不要公开**（IP 红线，见 README）。");
 
             try
             {
@@ -226,17 +203,72 @@ namespace BelfryA11y
             }
             catch (Exception e)
             {
+                // PatchAll 抛异常时其他补丁仍然生效，症状极隐蔽，必须 LogError。
                 Log.LogError("Harmony 补丁失败: " + e);
             }
 
+            // 真实语音开播的补丁单独挂：不同版本的方法签名可能不同，
+            // 逐个 MethodInfo 尝试，任何一个失败都不拖垮主补丁集。
+            TryPatchVoiceHooks();
+
             _hintAt = Time.realtimeSinceStartup + 6f;
+            Log.LogInfo("[a11y] loaded v" + Version + " (Mono, BepInEx 5)");
+        }
+
+        /// <summary>
+        /// 给「真实语音开播」挂前缀。只补 Reader 的配音判定，不改游戏行为。
+        ///
+        /// 方法名来自 probe_full_dump.log：
+        ///   DialogueCommandExecutor.PlayVoiceDirectly
+        ///   AudioPlaybackManager.PlayVoice
+        /// </summary>
+        private void TryPatchVoiceHooks()
+        {
+            MethodInfo prefix = typeof(Patches).GetMethod(
+                "VoicePlayback_Pre", BindingFlags.Static | BindingFlags.NonPublic);
+            if (prefix == null) return;
+
+            PatchVoiceMethods(typeof(DialogueCommandExecutor), "PlayVoiceDirectly", prefix);
+            PatchVoiceMethods(typeof(AudioPlaybackManager), "PlayVoice", prefix);
+        }
+
+        private void PatchVoiceMethods(Type type, string name, MethodInfo prefix)
+        {
+            try
+            {
+                MethodInfo[] methods = type.GetMethods(
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                int patched = 0;
+                for (int i = 0; i < methods.Length; i++)
+                {
+                    if (methods[i].Name != name) continue;
+                    try
+                    {
+                        _harmony.Patch(methods[i], prefix: new HarmonyMethod(prefix));
+                        patched++;
+                    }
+                    catch (Exception e)
+                    {
+                        Log.LogWarning("[a11y] 语音钩子 " + type.Name + "." + name + " 失败: " + e.Message);
+                    }
+                }
+                if (patched > 0)
+                    Log.LogInfo("[a11y] 语音钩子已挂: " + type.Name + "." + name + " x" + patched);
+            }
+            catch (Exception e)
+            {
+                Log.LogWarning("[a11y] 枚举语音钩子失败: " + type.Name + "." + name + " — " + e.Message);
+            }
         }
 
         private void Update()
         {
             try
             {
-                if (CfgMenuNav != null && CfgMenuNav.Value) UiNav.Update();
+                TrackSceneChange();
+
+                MenuFocus.Tick();
+                UiNarrator.Tick();
                 Choices.Update();
 
                 HandleRepeatKey();
@@ -257,6 +289,22 @@ namespace BelfryA11y
 
         private bool _updateErrorLogged;
 
+        private void TrackSceneChange()
+        {
+            try
+            {
+                int handle = UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
+                if (handle == _lastSceneHandle) return;
+                _lastSceneHandle = handle;
+                Reader.Reset();
+                UiNarrator.Reset();
+                KeyEdge.Reset();
+                _engine = null;
+                _wasFastForward = false;
+            }
+            catch { }
+        }
+
         private KeyCode _repeatKey = KeyCode.None;
         private bool _repeatKeyParsed;
 
@@ -271,7 +319,8 @@ namespace BelfryA11y
             }
             if (_repeatKey == KeyCode.None) return;
 
-            if (KeyEdge.Pressed(_repeatKey)) Reader.Repeat();
+            if (UiNarrator.IsTextInputFocused()) return;
+            if (KeyEdge.Pressed(_repeatKey)) Reader.RepeatCurrent();
         }
 
         /// <summary>
@@ -282,6 +331,7 @@ namespace BelfryA11y
         {
             string spec = CfgBackendKey != null ? CfgBackendKey.Value : "";
             if (!Hotkey.Down(spec)) return;
+            if (UiNarrator.IsTextInputFocused()) return;
             Speech.Speak(Speech.CycleAvailable(), true);
         }
 
@@ -292,7 +342,7 @@ namespace BelfryA11y
         /// dialogueText、不调用 StartTyping，所以补丁一句都不念（这是对的，
         /// 否则快进会刷屏）。但玩家松手停下来之后，屏幕上停在哪一句他完全不知道。
         ///
-        /// 这里在「快进 → 不快进」的那一帧补念一次当前句。
+        /// 这里在「快进 → 不快进」的那一帧补念一次当前句（有配音的行不补念）。
         /// 缓存的实例在场景切换后会是 Unity 伪空，所以每次为空都重新找。
         /// </summary>
         private void WatchFastForward()
@@ -314,19 +364,22 @@ namespace BelfryA11y
             Reader.AnnounceAfterSkipStop();
         }
 
-        private void HandleStartupHint()        {
+        private void HandleStartupHint()
+        {
             if (_hinted) return;
             if (_hintAt < 0f || Time.realtimeSinceStartup < _hintAt) return;
             _hinted = true;
             if (CfgStartupHint == null || !CfgStartupHint.Value) return;
             if (!Speech.Ready()) return;
-            Speech.Speak("钟塔无障碍补丁已加载。按 Tab 进入菜单导航，退格键重读当前这一句。", true);
+            Speech.Speak("钟塔无障碍补丁已加载。标题菜单用上下方向键切换，回车确认；退格键重读当前这一句。", true);
         }
 
         private void OnDestroy()
         {
             try { Speech.Shutdown(); } catch { }
             try { _harmony?.UnpatchSelf(); } catch { }
+            try { Reader.Reset(); } catch { }
+            try { UiNarrator.Reset(); } catch { }
         }
     }
 
@@ -344,7 +397,6 @@ namespace BelfryA11y
             // 的参数名绑定，而运行时名字未必和反编译结果一致 —— 上一版就是在这上面
             // 栽过一次（HandleExpressionMessage 的参数运行时叫 dialogue，不叫
             // phoneDialogue），报错却只出现在 PatchAll 的一行日志里，很隐蔽。
-            // 位置下标没有这个问题。
             Reader.NoteScene(scene, isInstant);
         }
 
@@ -362,18 +414,27 @@ namespace BelfryA11y
             Reader.OnShoushu(text, instant);
         }
 
+        /// <summary>
+        /// 真实语音开播。由 Plugin.Awake 里的动态挂载调用，不放进 PatchAll。
+        /// 只通知 Reader 做配音判定，不拦、不改、不合成任何游戏行为。
+        /// </summary>
+        private static void VoicePlayback_Pre()
+        {
+            Reader.OnVoicePlaybackStarting();
+        }
+
         // ---------- 选项 ----------
 
         [HarmonyPatch(typeof(ChoiceHandler), nameof(ChoiceHandler.ExecuteSelectionLogic))]
         [HarmonyPostfix]
-        private static void Selection_Post(ChoiceHandler __instance, List<DialogueScene> selectionScenes)
+        private static void Selection_Post(ChoiceHandler __instance, System.Collections.Generic.List<DialogueScene> selectionScenes)
         {
             Choices.RegisterSelection(__instance, selectionScenes);
         }
 
         [HarmonyPatch(typeof(ChoiceHandler), nameof(ChoiceHandler.ExecuteRealTimeLogic))]
         [HarmonyPostfix]
-        private static void RealTime_Post(ChoiceHandler __instance, List<DialogueScene> realtimeScenes)
+        private static void RealTime_Post(ChoiceHandler __instance, System.Collections.Generic.List<DialogueScene> realtimeScenes)
         {
             Choices.RegisterRealTime(__instance, realtimeScenes);
         }
@@ -426,67 +487,89 @@ namespace BelfryA11y
             Reader.OnPhoneSticker(isLeft);
         }
 
-        // ---------- 按键归属 ----------
+        // ---------- 界面焦点（A 路线：只朗读，不接管） ----------
 
         /// <summary>
-        /// 导航模式下拦掉游戏自己的「推进剧情」。
-        ///
-        /// GameFlowManager.Update 是 DefaultExecutionOrder(20)，它读的是
-        /// InputManager.IsActionTriggered(Advance)（空格 / 回车 / 小键盘回车 /
-        /// 左键 / 滚轮）。导航模式下这几下属于我们，不能同时把剧情也推一行。
+        /// 游戏自己把焦点设到某个控件。补丁只念，不改变 selected。
+        /// 两个重载都挂：有的面板走单参重载，有的走带 BaseEventData 的。
         /// </summary>
-        [HarmonyPatch(typeof(GameFlowManager), "HandleAdvanceInput")]
-        [HarmonyPrefix]
-        private static bool HandleAdvanceInput_Pre()
+        [HarmonyPatch(typeof(EventSystem), nameof(EventSystem.SetSelectedGameObject), new Type[] { typeof(GameObject) })]
+        [HarmonyPostfix]
+        private static void SetSelected_Post([HarmonyArgument(0)] GameObject selected)
         {
-            return !UiNav.BlockGameAdvance;
+            UiNarrator.OnFocusSet(selected);
+        }
+
+        [HarmonyPatch(typeof(EventSystem), nameof(EventSystem.SetSelectedGameObject), new Type[] { typeof(GameObject), typeof(BaseEventData) })]
+        [HarmonyPostfix]
+        private static void SetSelectedWithData_Post([HarmonyArgument(0)] GameObject selected)
+        {
+            UiNarrator.OnFocusSet(selected);
         }
 
         /// <summary>
-        /// 面板打开时，MainUIController 也会把「回车 / 空格」当成「点击当前选中项」。
-        /// 我们已经在 UiNav 里激活过了，这里要拦掉，否则一次回车点两下
-        /// （例如存档槽会被确认两次）。
+        /// 存读档面板打开时，游戏自己的方向导航会从页签跳到 PageUp / 返回游戏，
+        /// 根本到不了 12 个存档槽。这里只挡**方向导航**，submit 仍然交给游戏；
+        /// 面板关闭后立即恢复，不影响任何其它界面。
         /// </summary>
-        [HarmonyPatch(typeof(MainUIController), "ExecuteClickOnSelectedElement")]
+        [HarmonyPatch(typeof(StandaloneInputModule), "SendMoveEventToSelectedObject")]
         [HarmonyPrefix]
-        private static bool ExecuteClickOnSelectedElement_Pre()
+        private static bool SendMove_Pre()
         {
-            return !UiNav.BlockGameAdvance;
+            // 存档 / 设置 / 画廊面板由 MenuFocus 接管方向键；
+            // 确认框或画廊放大层打开时还给游戏自己。
+            return !MenuFocus.Active || MenuFocus.ConfirmOpen || MenuFocus.OverlayOpen;
         }
 
         /// <summary>
-        /// 标题画面是一个旋转环形菜单（ClockwiseMenuController）：
-        /// 上/下方向键是在「转动」菜单，回车/空格无条件执行**正中间**那一项，
-        /// 跟画面上高亮哪个无关。
-        ///
-        /// 导航模式打开时我们要用方向键在控件列表里走，所以把游戏的旋转输入
-        /// 让开；否则一次方向键会既换我们的项、又转一次菜单。
-        /// 导航模式关闭时完全保持原版行为。
+        /// 存档槽刷新（存档完成、切页、读档后重绘）。
+        /// 只在该槽仍是当前焦点时重念一次，不改变任何存档行为。
         /// </summary>
-        [HarmonyPatch(typeof(ClockwiseMenuController), "HandleKeyboardGamepadInput")]
-        [HarmonyPrefix]
-        private static bool ClockwiseInput_Pre()
+        [HarmonyPatch(typeof(SaveSlotUI), "Refresh")]
+        [HarmonyPostfix]
+        private static void SaveSlotRefresh_Post(SaveSlotUI __instance)
         {
-            return !UiNav.Active;
+            UiNarrator.RefreshCurrent(__instance != null ? __instance.gameObject : null, "存档信息已更新。");
         }
 
         /// <summary>
-        /// uGUI 自己的那条 submit 通路。
-        ///
-        /// StandaloneInputModule 在回车/空格/手柄 Submit 时会向
-        /// EventSystem.currentSelectedGameObject 发一次 submit。UiNav 为了让
-        /// 游戏自己的高亮态生效，会把当前项设成选中对象（SelectByUs），
-        /// 于是同一次回车会既被我们处理、又被 uGUI 提交一次 —— 存档槽那种
-        /// 会真的存两次。
-        ///
-        /// 这里只在我们**确实要接管这一下**时返回 false；非导航模式下完全不碰，
-        /// 游戏原本的横条导航 / 存档槽 OnSubmit / 手柄提交全部照常。
+        /// 设置选项切换后立即重念当前项，让「已选中」「窗口 / 全屏」等状态
+        /// 不需要玩家再按一次方向键才听到。
         /// </summary>
-        [HarmonyPatch(typeof(StandaloneInputModule), "SendSubmitEventToSelectedObject")]
-        [HarmonyPrefix]
-        private static bool SendSubmit_Pre()
+        [HarmonyPatch(typeof(SettingsSelectionGroup), "OnVisualChanged")]
+        [HarmonyPostfix]
+        private static void SettingsSelectionChanged_Post(SettingsSelectionGroup __instance)
         {
-            return !UiNav.ShouldMuteUnitySubmit;
+            if (MenuFocus.SuppressSettingsRefresh) return;
+            UiNarrator.RefreshCurrent(__instance != null ? __instance.gameObject : null, "");
+        }
+
+        /// <summary>
+        /// 设置选项组：在已选中的「是 / 否」上再按一次回车时切到下一项，
+        /// 而不是什么都不发生。只对带 SettingsSelectionGroup 的组生效。
+        /// </summary>
+        [HarmonyPatch(typeof(ButtonSelectionGroup), "OnButtonSelected")]
+        [HarmonyPrefix]
+        private static bool SettingsSelectionToggle_Pre(
+            ButtonSelectionGroup __instance, SelectionButton target)
+        {
+            return !MenuFocus.TryToggleSettings(__instance, target);
+        }
+
+        // ---------- 标题旋转菜单（只朗读当前正中项） ----------
+
+        [HarmonyPatch(typeof(ClockwiseMenuController), "InitializeButtonPositions")]
+        [HarmonyPostfix]
+        private static void RingInit_Post(ClockwiseMenuController __instance)
+        {
+            UiNarrator.OnRingRotated(__instance);
+        }
+
+        [HarmonyPatch(typeof(ClockwiseMenuController), "RotateMenuBySteps")]
+        [HarmonyPostfix]
+        private static void RingRotate_Post(ClockwiseMenuController __instance)
+        {
+            UiNarrator.OnRingRotated(__instance);
         }
     }
 }

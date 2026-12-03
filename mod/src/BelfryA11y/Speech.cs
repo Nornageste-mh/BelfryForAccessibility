@@ -463,7 +463,7 @@ namespace BelfryA11y
 
             // 诊断：把「本该念出去的东西」也写进日志。
             // 实机验证时读屏到底念了什么，靠耳朵复核成本太高，
-            // 打开「界面诊断日志」就能在 LogOutput.log 里逐条对照。
+            // 打开「诊断日志」就能在 LogOutput.log 里逐条对照。
             try
             {
                 if (Plugin.CfgDiagLog != null && Plugin.CfgDiagLog.Value && Plugin.Log != null)

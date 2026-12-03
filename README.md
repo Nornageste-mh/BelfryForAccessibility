@@ -1,5 +1,7 @@
 # TheBelfryForAccessibility
 
+**状态：进行中**（0.1.0.4 已发布；设置 / 存读档 / 剧情路径已实机验证，画廊待人工复测）。
+
 本仓库是**专门针对 Steam 游戏《钟塔》（The Belfry，AppID 2373260）** 的屏幕阅读器
 辅助补丁 —— 一个游戏内 BepInEx 5 插件，通过 Tolk / NVDA Controller Client /
 争渡读屏（ZDSRAPI）/ Windows SAPI 朗读屏幕上的文字。
@@ -86,15 +88,26 @@
 本辅助的作用：让使用读屏软件的玩家，也能基本正常地游玩《钟塔》。
 
 - 朗读**没有配音**的剧情文本（旁白、主角「韩冬」的内心、无配音配角），
-  有配音的台词只放语音并打断朗读
+  有配音的台词**不朗读任何内容（包括角色名）**，只放语音并打断朗读
 - 朗读**手书演出**（流程后段那一段手绘过场，44 行，走的是另一套显示通道）
 - 朗读选项，并用数字键 `1`-`9` 选择
 - 朗读手机聊天消息与表情
-- 主菜单 / 存读档 / 设置 / 画廊的键盘导航与朗读
-  （标题菜单是一个**旋转环形菜单**，游戏原本的上下键是在「转」它、回车无条件
-  执行正中间那一项；导航模式下改成位置固定的线性列表）
+- **界面以朗读为主，存读档 / 设置 / 画廊补焦点桥**：标题走游戏自己的焦点；
+  存读档、设置、画廊的自动导航不完整，补丁只在面板打开时用游戏自己的
+  `Selectable` / `EventSystem` 补全焦点。**交互统一为上下移动控件、
+  左右调整滑条**；没有 Tab 导航模式，没有补丁专属的界面操作状态
+- **剧情底部按钮按动作朗读**：底部那排纯图标按钮现在念「存档 / 读档 /
+  快速存档 / 自动播放 / 快进 / 系统设置 / 历史回顾 / 重放语音」等对应内容，
+  不再统一念「按钮」
+- **设置项可正常开关**：在「是否自动跳过已读文本」等选项上按回车会切换并
+  朗读新值；页签、滑条、底部按钮都可用上下 / 左右操作
+- **重读缓冲区只收剧情文本与选项**：菜单焦点、状态提示、表情提示、语音后端切换
+  提示都不进缓冲区；有配音的剧情行只收正文、不自动朗读（退格仍可重听）
 - **语音后端按可用性自动挑**：Tolk → NVDA → **争渡读屏（ZDSR）** → SAPI；
   运行中可用 `Alt+Shift+F9`（可改）切到下一个当前可用的后端，选择会记进配置文件
+
+第 0 条纪律的逐界面判定与遗留缺陷见
+[`docs/交互形态判定.md`](docs/交互形态判定.md)。
 
 游戏版本：Unity 2022.3.43f1c1，**Mono** 后端。面向**通过 Steam 购买的正式版**
 （AppID 2373260）。
@@ -144,14 +157,15 @@
 | --- | --- |
 | `1` - `9` | 选择对应编号的选项（剧情选项、手机选项通用） |
 | `0` | 限时选择里「立刻沉默」（本作目前没有限时选择，保留备用） |
-| `Backspace` | 重读当前这一句 |
-| `Tab` | 进入 / 退出界面导航模式 |
-| `↑` `↓` | 上一项 / 下一项 |
-| `←` `→` | 调整滑条 |
-| `回车` / `空格` | 导航模式下激活控件；否则交给游戏推进剧情 |
-| `Home` / `End` | 第一项 / 最后一项 |
-| `PageUp` / `PageDown` | 切换面板组 |
+| `Backspace` | 重读当前这一句 / 当前一批选项 |
+| `↑` `↓` `←` `→` | **游戏自己的**界面方向键（补丁不接管） |
+| `回车` / `空格` | **游戏自己的**确认 / 推进（补丁不接管） |
+| `Esc` / 右键 | **游戏自己的**返回（补丁不接管） |
 | `Alt+Shift+F9` | **切换语音后端**（自动 → Tolk → NVDA → 争渡 → SAPI → 自动；不可用的档位会跳过） |
+
+> 这一版删掉了旧的 `Tab` 导航模式。界面操作全部走游戏自己的键盘 / 控制器路径：
+> 进入界面后方向键直接可用，回车由游戏自己的 `ISubmitHandler` / `onClick` 处理。
+> 补丁只负责把当前焦点念出来。
 
 > `Alt+Shift+F9` 这个默认值是**刻意避开 `F9`** 的：本作 `F9` 是游戏自己的
 > 「重放语音」。配置项 `切换语音后端按键` 接受任意 `修饰键+主键` 写法
@@ -197,20 +211,25 @@
 
 - 通过读取游戏运行时信息工作，**游戏更新后可能失效**（补丁点是按游戏内方法名挂的）
 - 标题画面的五个菜单图标（开始游戏 / 读取存档 / 画廊 / 系统设置 / 退出游戏）
-  文字**画在图片上**，读屏永远拿不到。模组按 Unity 对象名做了中文映射，
-  见 `UiNav.NameAlias`，依据写在注释里
-- 社交链接条（Steam / 小黑盒 / Bilibili）默认**从导航里排除**，
-  见配置项「排除的对象名」
+  文字**画在图片上**，读屏永远拿不到。补丁按画面上可见的美术字做中文映射，
+  见 `UiNarrator.NameAlias`；原始对象名只进诊断日志，不当朗读标签
+- 社交链接条（Steam / 小黑盒 / Bilibili）**仍由游戏自己的焦点链决定**：
+  补丁不扫屏、不维护排除名单；走到它就念它，走不到就不念
 - 未覆盖所有界面与交互，下列内容还没做：CG / Spine 立绘的口述影像、
   视频口述影像、成就弹出提示
+- **剧情选项的数字键是朗读侧补全**：选项按钮散在画面上，游戏自己的焦点链
+  未必能定位到某一项。这是当前唯一保留的「补丁按键」，已在
+  `docs/交互形态判定.md` 第 5 节登记为遗留缺陷
+- **0.1.0.4 独立测试中的存读档覆盖确认**：用合成回车在已有存档的槽位上确认时，
+  覆盖确认框可能被同一次按键直接确认；人工测试请重点复测「确认框是否停留」。
+  详见 [`docs/交互形态判定.md`](docs/交互形态判定.md) 第 6 节
 - 语音朗读依赖所选后端（Tolk / NVDA / 争渡 / SAPI），中文需要中文语音；
   争渡那一档还需要争渡本身带 API 权限（商业版 / 青春版）
 - **尚未验证的三件事**：玩家在游戏里听到的到底是不是争渡自己的声音
   （读屏自己也会出声，旁观者无法从音频上区分）；实机按
   `Alt+Shift+F9` 这种**修饰键组合**（解析器层面已覆盖，游戏内只按过单键 `F9`）；
-  以及**本作没有用当前这一版跑过** —— 注册表自动查找安装目录、
-  「某一份过期就换下一份」这两条新路径只在平台层自检（71 条断言 0 失败）
-  与构建里验证过，没有在游戏里走过
+  以及**本作没有用 0.1.0.4 跑过** —— 纯键盘全流程、焦点朗读、存读档槽位
+  都是静态检查 + 探针推断，**没有实机复测**
 - 点显器（盲文）输出**尚未接入**：`Zdsr.cs` 里有接口，但没接到朗读通路上，
   开发机上没有点显器可验证
 
@@ -242,7 +261,8 @@ cd mod
 │  ├─ release.ps1               打发布 zip（走 GitHub Releases）
 │  ├─ src/BelfryA11y/
 │  │  ├─ Plugin.cs              配置、生命周期与全部 Harmony 补丁点
-│  │  ├─ Reader.cs              剧情朗读状态机（配音判定、重读缓冲区）
+│  │  ├─ Reader.cs              剧情朗读状态机（配音判定、重读缓冲区入口）
+│  │  ├─ Repeat.cs              重读缓冲区（唯一出口；只收剧情与选项）
 │  │  ├─ Choices.cs             选项朗读与数字键选择
 │  │  ├─ KeyEdge.cs             带「松开闩锁」的单次按键检测
 │  │  ├─ Hotkey.cs              按键描述解析（`Alt+Shift+F9` 这类修饰键组合）
@@ -251,11 +271,14 @@ cd mod
 │  │  ├─ Zdsr.cs                争渡读屏 ZDSRAPI 封装（注册表找安装目录 + 运行时加载 + 可用性判据）
 │  │  ├─ Sapi.cs                SAPI 兜底（纯 P/Invoke，不走 COM 后期绑定）
 │  │  ├─ TextProc.cs            说话人名与台词的朗读加工
-│  │  └─ UiNav.cs               界面键盘导航与朗读
+│  │  └─ UiNarrator.cs          界面焦点朗读（A 路线；不接管按键、不扫屏）
 │  ├─ licenses/                 第三方许可证与 THIRD-PARTY-NOTICES
 │  └─ package/                  安装包（直接拷进游戏根目录）
 │     ├─ 安装说明.md            ← 用户文档，先看这个
 │     └─ 常见问题.md            故障排查
+│
+├─ docs/
+│  └─ 交互形态判定.md           第 0 条纪律：A 路线判定、逐界面清点、遗留缺陷
 │
 ├─ probe/                       实机探针：验证补丁点、转储场景树、驱动按键
 │  └─ evidence/                 实机证据（**只收录不含剧本文本的材料**）
@@ -280,20 +303,27 @@ cd mod
 | 限时选择延长倒计时 | `ChoiceHandler.AutoDestroyAfterTime`（只改 `ref float delay`） |
 | 朗读手机消息 / 表情 | `PhoneDialogueManager.AddMessage` / `HandleExpressionMessage` |
 | 手机选项 | `PhoneDialogueManager.HandleChoiceMessages` |
-| 菜单 / 存档 / 设置键盘导航 | 无挂载点，`UiNav` 每帧扫描 `Selectable` |
-| 按键归属：回车 / 空格 | `GameFlowManager.HandleAdvanceInput`、`MainUIController.ExecuteClickOnSelectedElement`、`StandaloneInputModule.SendSubmitEventToSelectedObject` |
-| 标题旋转菜单让位 | `ClockwiseMenuController.HandleKeyboardGamepadInput` |
+| **界面焦点朗读** | `EventSystem.SetSelectedGameObject`（只读，不接管） |
+| **存档槽刷新朗读** | `SaveSlotUI.Refresh`（只在该槽持有焦点时重念） |
+| **标题旋转菜单朗读** | `ClockwiseMenuController.InitializeButtonPositions` / `RotateMenuBySteps` / `HandleKeyboardGamepadInput`（只朗读正中项） |
+| **真实语音开播（补配音判定）** | `DialogueCommandExecutor.PlayVoiceDirectly` / `AudioPlaybackManager.PlayVoice`（只通知 Reader） |
 
-**判定有无配音的方式**：`ExecuteDialogue` 收到的 `DialogueScene.VoiceFilename`
-是否为空 —— 全作 3812 行里 1491 行有配音（39.1%）。
+**判定有无配音的方式（0.1.0.4）**：按可信度从高到低 ——
+`DialogueScene.VoiceFilename` 非空且不是 `none/null/0/-1` 占位值；
+`PlayVoiceDirectly` / `PlayVoice` 实际开播；pending 与屏幕文字不一致时用
+`ScriptEngine.GetCurrentDisplayedScene()` 重取当前行；仍取不到时，若 1.25 秒内
+听到过语音就按有配音处理。有配音的行不朗读（包括角色名），正文只进重读缓冲区。
 
 ### 几条踩过的坑（改之前请先读）
 
 - **绝不对迭代器方法用「Prefix 返回 false 跳过」**：那会让它返回 `null`，
   而调用方是 `StartCoroutine(...)`。`ChoiceHandler.AutoDestroyAfterTime` 只能改 `ref` 参数
-- **不要学上一作常驻关掉 `EventSystem.sendNavigationEvents`**：《钟塔》自己就在用
-  EventSystem 选中态（横条导航、面板提交、焦点修正、存档槽 `ISubmitHandler`）。
-  只在导航模式确实要接管那一下按键时才掐 uGUI 的 submit
+- **不要接管游戏自己的界面按键**：`EventSystem` 选中态、`GlobalFocusFixer`、
+  `UIAutoFocusOnEnable`、`SaveSlotUI.ISubmitHandler` 都是游戏自己的路径。
+  旧版 UiNav 自己维护焦点、再 `Button.onClick.Invoke()` 存档槽，正是
+  「存/读执行两次、焦点被抢回、空槽全念一样」的来源。0.1.0.4 已删掉整条路径
+- **重读缓冲区不是日志**：菜单焦点、状态提示、「已选择 N」、表情提示、
+  语音后端切换都不许进去；只有剧情文本与选项可以
 - **Harmony 前缀的参数名必须和运行时一致，不是和反编译结果一致**：
   `HandleExpressionMessage` 的参数在反编译里叫 `dialogue`，
   运行时也叫 `dialogue` —— 写错名字会让 `PatchAll` 抛异常

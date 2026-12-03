@@ -66,6 +66,9 @@ namespace BelfryA11y
         private static string _lastStoryAnnounce = "";
         private static string _lastPhoneAnnounce = "";
 
+        private const string StoryTag = "story-choice";
+        private const string PhoneTag = "phone-choice";
+
         // ChoiceHandler.activeReplyButtons 是私有字段，只能反射读
         private static readonly FieldInfo ActiveButtonsField =
             typeof(ChoiceHandler).GetField("activeReplyButtons",
@@ -110,6 +113,9 @@ namespace BelfryA11y
 
         private static void Build(ChoiceHandler handler, List<DialogueScene> scenes, bool timed, Action silence)
         {
+            // 新一批选项出现：上一批的优先项与缓冲区条目都必须失效，
+            // 否则退格会把两批选项混在一起念。
+            ClearStory();
             _story.Clear();
             _timed = timed;
             _silence = silence;
@@ -153,6 +159,7 @@ namespace BelfryA11y
         /// <summary>手机里的选项按钮。</summary>
         public static void RegisterPhone(PhoneDialogueManager mgr)
         {
+            ClearPhone();
             _phone.Clear();
             try
             {
@@ -201,6 +208,8 @@ namespace BelfryA11y
         /// </summary>
         public static void ClearStory()
         {
+            Repeat.Drop(StoryTag);
+            Repeat.Forget(_lastStoryAnnounce);
             _story.Clear();
             _lastStoryAnnounce = "";
             _silence = null;
@@ -214,6 +223,8 @@ namespace BelfryA11y
         /// </summary>
         public static void ClearPhone()
         {
+            Repeat.Drop(PhoneTag);
+            Repeat.Forget(_lastPhoneAnnounce);
             _phone.Clear();
             _lastPhoneAnnounce = "";
         }
@@ -231,7 +242,7 @@ namespace BelfryA11y
                         : (_story.Count > 0 ? _lastStoryAnnounce : null);
             if (string.IsNullOrEmpty(text)) return false;
 
-            // 不走 Reader.Say：它带 0.4 秒同句去重，会把「刚播报完马上按退格
+            // 不走 Reader 的同句去重：它带 0.4 秒窗口，会把「刚播报完马上按退格
             // 再听一遍」这个正当操作吃掉。
             Speech.Speak(text, true);
             Plugin.Log?.LogInfo("[Choices] 退格重念选项");
@@ -243,13 +254,22 @@ namespace BelfryA11y
         private static void AnnounceChoices(List<Item> list, bool timed)
         {
             string text = BuildAnnouncement(list, timed);
-            if (ReferenceEquals(list, _phone)) _lastPhoneAnnounce = text;
+            bool isPhone = ReferenceEquals(list, _phone);
+            if (isPhone) _lastPhoneAnnounce = text;
             else _lastStoryAnnounce = text;
 
-            if (!Plugin.CfgReadChoices.Value) return;   // 不自动念，但退格仍可重念
             if (string.IsNullOrEmpty(text)) return;
 
-            Reader.Say(text, true);
+            if (!Plugin.CfgReadChoices.Value)
+            {
+                // 不自动念，但选项仍是玩家可能想重听的内容：只记不念。
+                Repeat.Note(text);
+                return;
+            }
+
+            // 选项是「临时优先项」：进缓冲区、在重读时优先于台词。
+            // 必须和 ClearStory / ClearPhone 里的 Drop 成对出现。
+            Repeat.Push(text, isPhone ? PhoneTag : StoryTag);
             Plugin.Log?.LogInfo("[Choices] " + (timed ? "限时" : "") + "选项 x" + list.Count);
         }
 
@@ -278,25 +298,16 @@ namespace BelfryA11y
 
         // ================= 输入 =================
 
-        private static bool InputFieldFocused()
-        {
-            try
-            {
-                var es = EventSystem.current;
-                if (es == null) return false;
-                var go = es.currentSelectedGameObject;
-                if (go == null) return false;
-                return go.GetComponent<TMP_InputField>() != null;
-            }
-            catch { return false; }
-        }
-
         /// <summary>由 Plugin.Update 每帧调用。</summary>
         public static void Update()
         {
             if (!Plugin.CfgChoiceHotkeys.Value) return;
             if (!HasChoices) return;
-            if (InputFieldFocused()) return;
+            if (UiNarrator.IsTextInputFocused()) return;
+
+            // 存读档 / 设置 / 画廊 / 确认框打开时，数字键属于游戏自己的界面，
+            // 不能拿来选剧情选项（否则在存档界面按 1 会误选背后残留的选项）。
+            if (UiNarrator.MenuOwnsKeyboard()) return;
 
             if (_phone.Count > 0)
             {

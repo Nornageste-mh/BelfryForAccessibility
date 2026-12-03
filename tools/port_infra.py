@@ -2,6 +2,9 @@
 
 只做一件事：换命名空间。文本编码显式按 UTF-8 处理 —— 这些源文件是
 无 BOM 的 UTF-8，用 PowerShell 5.1 的文本 cmdlet 读会按 GBK 解码而变乱码。
+
+0.1.0.4 起不再移植 UiNav：本作判定为 A 路线（只朗读游戏自身焦点），
+导航模式已删除。这个脚本只保留平台层文件的移植用途。
 """
 import os
 
@@ -14,7 +17,6 @@ FILES = [
     (SRC_TH, "Speech.cs"),
     (SRC_TH, "Nvda.cs"),
     (SRC_TH, "Sapi.cs"),
-    (SRC_TH, "UiNav.cs"),
     (SRC_NE, "TextProc.cs"),
 ]
 
